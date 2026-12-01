@@ -1,0 +1,21 @@
+{
+  "name": "Cowboy do Velho Oeste",
+  "short_name": "Cowboy",
+  "description": "Jogo de corrida de cowboy no Velho Oeste",
+  "start_url": "/Cowboy-Game/",
+  "scope": "/Cowboy-Game/",
+  "id": "/Cowboy-Game/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#1B1009",
+  "theme_color": "#1B1009",
+  "categories": ["games"],
+  "icons": [
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
