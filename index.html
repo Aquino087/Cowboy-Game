@@ -1,0 +1,1738 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Cowboy do Velho Oeste</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #1b1009;
+  }
+
+  body {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+  }
+
+  canvas {
+    width: min(100vw, 225vh);
+    height: auto;
+    aspect-ratio: 900 / 400;
+    display: block;
+    cursor: crosshair;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    box-shadow: 0 0 35px rgba(0, 0, 0, .7);
+  }
+</style>
+</head>
+<body>
+
+<canvas id="game"></canvas>
+
+<script>
+(() => {
+  "use strict";
+
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+
+  const W = 900;
+  const H = 400;
+  const GROUND = 330;
+  const PLAYER_X = 135;
+
+  const DPR = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = W * DPR;
+  canvas.height = H * DPR;
+
+  const FONT = "Georgia, serif";
+
+  const START_SPEED = 360;
+  const MAX_SPEED = 720;
+  const SPEED_ACCELERATION = 8;
+
+  const GRAVITY = 2250;
+  const NORMAL_JUMP = 750;
+  const BOX_BOOST = 1080;
+
+  const BULLET_SPEED = 930;
+  const SHOOT_COOLDOWN = 0.22;
+
+  // A noite começa a partir desta distância.
+  const NIGHT_START = 2200;
+  const NIGHT_LENGTH = 1700;
+
+  let state = "menu";
+  let elapsed = 0;
+  let speed = START_SPEED;
+  let distance = 0;
+  let scoreDistance = 0;
+  let spawnTimer = 1.2;
+  let jumpBuffer = 0;
+  let shotCooldown = 0;
+  let shake = 0;
+  let deathTimer = 0;
+  let dustTimer = 0;
+  let runAnimation = 0;
+  let fallRotation = 0;
+  let knockback = 0;
+  let newRecord = false;
+
+  let bestScore = 0;
+
+  try {
+    bestScore = Number(localStorage.getItem("cowboyBest")) || 0;
+  } catch (error) {
+    bestScore = 0;
+  }
+
+  const player = {
+    y: 0,
+    velocityY: 0
+  };
+
+  let obstacles = [];
+  let bullets = [];
+  let particles = [];
+  let flyingHat = null;
+
+  let lastObstacleType = "";
+  let sameObstacleCount = 0;
+
+  const clouds = Array.from({ length: 7 }, () => ({
+    x: Math.random() * W,
+    y: 35 + Math.random() * 100,
+    size: 0.6 + Math.random() * 0.9
+  }));
+
+  const groundDetails = Array.from({ length: 60 }, () => ({
+    x: Math.random() * W,
+    y: GROUND + 8 + Math.random() * 62,
+    size: 0.6 + Math.random() * 0.8,
+    type: Math.floor(Math.random() * 3)
+  }));
+
+  const distantCacti = [
+    [70, 42],
+    [260, 34],
+    [470, 48],
+    [650, 38],
+    [835, 44]
+  ];
+
+  function random(min, max) {
+    return min + Math.random() * (max - min);
+  }
+
+  function wrap(value, size) {
+    return ((value % size) + size) % size;
+  }
+
+  function nightAmount() {
+    return Math.max(
+      0,
+      Math.min(1, (scoreDistance - NIGHT_START) / NIGHT_LENGTH)
+    );
+  }
+
+  function resetGame() {
+    state = "playing";
+    speed = START_SPEED;
+    distance = 0;
+    scoreDistance = 0;
+    spawnTimer = 1.2;
+    jumpBuffer = 0;
+    shotCooldown = 0;
+    shake = 0;
+    deathTimer = 0;
+    dustTimer = 0;
+    runAnimation = 0;
+    fallRotation = 0;
+    knockback = 0;
+    newRecord = false;
+
+    player.y = 0;
+    player.velocityY = 0;
+
+    obstacles = [];
+    bullets = [];
+    particles = [];
+    flyingHat = null;
+
+    lastObstacleType = "";
+    sameObstacleCount = 0;
+  }
+
+  function startFromMenu() {
+    resetGame();
+  }
+
+  function requestJump() {
+    if (state === "menu") {
+      startFromMenu();
+      return;
+    }
+
+    if (state === "dead") {
+      if (deathTimer > 0.7) resetGame();
+      return;
+    }
+
+    if (state === "playing") {
+      jumpBuffer = 0.12;
+    }
+  }
+
+  function shoot() {
+    if (state !== "playing") return;
+    if (shotCooldown > 0) return;
+
+    bullets.push({
+      x: PLAYER_X + 34,
+      y: player.y + 55,
+      velocityX: BULLET_SPEED,
+      life: 1.4
+    });
+
+    shotCooldown = SHOOT_COOLDOWN;
+
+    createParticles(
+      PLAYER_X + 40,
+      GROUND - player.y - 55,
+      4,
+      45,
+      "#ffd35a"
+    );
+  }
+
+  window.addEventListener("keydown", event => {
+    if (event.code === "Space") {
+      event.preventDefault();
+
+      if (!event.repeat) {
+        requestJump();
+      }
+    }
+  });
+
+  // Mouse: clique esquerdo atira. Toque: metade esquerda pula, metade direita atira.
+  canvas.addEventListener("pointerdown", event => {
+    if (event.button !== 0) return;
+
+    event.preventDefault();
+
+    if (state === "menu") {
+      startFromMenu();
+    } else if (state === "playing") {
+      if (event.pointerType === "touch") {
+        const rect = canvas.getBoundingClientRect();
+
+        if (event.clientX < rect.left + rect.width / 2) {
+          requestJump();
+        } else {
+          shoot();
+        }
+      } else {
+        shoot();
+      }
+    } else if (state === "dead" && deathTimer > 0.7) {
+      resetGame();
+    }
+  });
+
+  canvas.addEventListener("contextmenu", event => {
+    event.preventDefault();
+  });
+
+  function createParticles(x, y, amount, force, color = "#ead0a0") {
+    for (let i = 0; i < amount; i++) {
+      const life = random(0.3, 0.7);
+
+      particles.push({
+        x,
+        y,
+        velocityX: random(-force, force * 0.35),
+        velocityY: random(-force * 0.8, -8),
+        radius: random(2, 5),
+        life,
+        maxLife: life,
+        color
+      });
+    }
+  }
+
+  function spawnObstacle() {
+    let skyObstacle = Math.random() < 0.48;
+    let type = skyObstacle ? "vulture" : "ground";
+
+    if (type === lastObstacleType && sameObstacleCount >= 3) {
+      skyObstacle = !skyObstacle;
+      type = skyObstacle ? "vulture" : "ground";
+    }
+
+    if (type === lastObstacleType) {
+      sameObstacleCount++;
+    } else {
+      lastObstacleType = type;
+      sameObstacleCount = 1;
+    }
+
+    if (skyObstacle) {
+      obstacles.push({
+        kind: "vulture",
+        x: W + 60,
+        width: 62,
+        y0: 104,
+        y1: 142,
+        phase: random(0, Math.PI * 2),
+        extraSpeed: 45,
+        destroyed: false
+      });
+    } else {
+      const possibilities = [
+        "cactus",
+        "cactus",
+        "barrel",
+        "rocks",
+        "crate"
+      ];
+
+      const kind = possibilities[
+        Math.floor(Math.random() * possibilities.length)
+      ];
+
+      const obstacle = {
+        kind,
+        x: W + 60,
+        y0: 0,
+        used: false,
+        extraSpeed: 0
+      };
+
+      if (kind === "cactus") {
+        obstacle.width = 40;
+        obstacle.height = random(54, 72);
+      }
+
+      if (kind === "barrel") {
+        obstacle.width = 40;
+        obstacle.height = 46;
+      }
+
+      if (kind === "rocks") {
+        obstacle.width = 60;
+        obstacle.height = 28;
+      }
+
+      if (kind === "crate") {
+        obstacle.width = 48;
+        obstacle.height = 46;
+      }
+
+      obstacle.y1 = obstacle.height;
+      obstacles.push(obstacle);
+    }
+
+    const difficulty = Math.min(
+      1,
+      (speed - START_SPEED) / (MAX_SPEED - START_SPEED)
+    );
+
+    spawnTimer = Math.max(
+      0.86,
+      random(1.05, 1.7) - difficulty * 0.18
+    );
+  }
+
+  function playerTouchesObstacle(obstacle) {
+    const playerLeft = PLAYER_X - 16;
+    const playerRight = PLAYER_X + 18;
+
+    const playerBottom = player.y;
+    const playerTop = player.y + 72;
+
+    const obstacleLeft = obstacle.x + 5;
+    const obstacleRight = obstacle.x + obstacle.width - 5;
+
+    return (
+      playerRight > obstacleLeft &&
+      playerLeft < obstacleRight &&
+      playerTop > obstacle.y0 &&
+      playerBottom < obstacle.y1
+    );
+  }
+
+  function updatePlayer(delta) {
+    const wasInAir = player.y > 0;
+
+    player.velocityY -= GRAVITY * delta;
+    player.y += player.velocityY * delta;
+
+    if (player.y <= 0) {
+      if (wasInAir) {
+        createParticles(
+          PLAYER_X,
+          GROUND - 2,
+          7,
+          65,
+          "#e8c993"
+        );
+      }
+
+      player.y = 0;
+      player.velocityY = 0;
+    }
+  }
+
+  function updateBullets(delta) {
+    shotCooldown = Math.max(0, shotCooldown - delta);
+
+    for (const bullet of bullets) {
+      bullet.x += bullet.velocityX * delta;
+      bullet.life -= delta;
+
+      for (let i = obstacles.length - 1; i >= 0; i--) {
+        const obstacle = obstacles[i];
+
+        if (obstacle.kind !== "vulture") continue;
+
+        const bulletHitsX =
+          bullet.x > obstacle.x - 10 &&
+          bullet.x < obstacle.x + obstacle.width + 10;
+
+        const bulletHitsY =
+          bullet.y > obstacle.y0 - 12 &&
+          bullet.y < obstacle.y1 + 12;
+
+        if (bulletHitsX && bulletHitsY) {
+          createParticles(
+            obstacle.x + obstacle.width / 2,
+            GROUND - (obstacle.y0 + obstacle.y1) / 2,
+            16,
+            140,
+            "#5d4630"
+          );
+
+          obstacles.splice(i, 1);
+          bullet.life = 0;
+          break;
+        }
+      }
+    }
+
+    bullets = bullets.filter(
+      bullet => bullet.life > 0 && bullet.x < W + 100
+    );
+  }
+
+  function killPlayer() {
+    state = "dead";
+    deathTimer = 0;
+    shake = 0.45;
+
+    const currentScore = Math.floor(scoreDistance / 40);
+
+    if (currentScore > bestScore) {
+      bestScore = currentScore;
+      newRecord = true;
+
+      try {
+        localStorage.setItem("cowboyBest", String(bestScore));
+      } catch (error) {}
+    }
+
+    flyingHat = {
+      x: PLAYER_X,
+      height: player.y + 65,
+      velocityX: -150,
+      velocityY: 470,
+      rotation: 0,
+      rotationSpeed: -7
+    };
+
+    player.velocityY = Math.max(player.velocityY, 280);
+
+    createParticles(
+      PLAYER_X,
+      GROUND - player.y - 25,
+      16,
+      150,
+      "#d9bd83"
+    );
+  }
+
+  function update(delta) {
+    elapsed += delta;
+
+    shake = Math.max(0, shake - delta * 1.2);
+
+    for (const particle of particles) {
+      particle.x += particle.velocityX * delta;
+      particle.y += particle.velocityY * delta;
+      particle.velocityY += 270 * delta;
+      particle.radius += delta * 3;
+      particle.life -= delta;
+    }
+
+    particles = particles.filter(
+      particle => particle.life > 0
+    );
+
+    if (state === "menu") {
+      distance += 120 * delta;
+      runAnimation += delta * 0.7;
+      return;
+    }
+
+    if (state === "playing") {
+      speed = Math.min(
+        MAX_SPEED,
+        speed + SPEED_ACCELERATION * delta
+      );
+
+      distance += speed * delta;
+      scoreDistance += speed * delta;
+      runAnimation += delta * speed / 380;
+
+      jumpBuffer = Math.max(0, jumpBuffer - delta);
+
+      if (jumpBuffer > 0 && player.y <= 0) {
+        player.velocityY = NORMAL_JUMP;
+        jumpBuffer = 0;
+
+        createParticles(
+          PLAYER_X,
+          GROUND - 2,
+          5,
+          60,
+          "#e8c993"
+        );
+      }
+
+      updatePlayer(delta);
+      updateBullets(delta);
+
+      dustTimer -= delta;
+
+      if (player.y <= 0 && dustTimer <= 0) {
+        dustTimer = 0.08;
+
+        createParticles(
+          PLAYER_X - 8,
+          GROUND - 2,
+          1,
+          speed * 0.22,
+          "#e8c993"
+        );
+      }
+
+      spawnTimer -= delta;
+
+      if (spawnTimer <= 0) {
+        spawnObstacle();
+      }
+
+      for (const obstacle of obstacles) {
+        obstacle.x -= (speed + obstacle.extraSpeed) * delta;
+
+        if (!playerTouchesObstacle(obstacle)) continue;
+
+        // Caixas são trampolins. Elas não matam o cowboy.
+        if (obstacle.kind === "crate") {
+          const falling = player.velocityY <= 0;
+          const aboveBox =
+            player.y >= obstacle.height - 34;
+
+          if (!obstacle.used && falling && aboveBox) {
+            obstacle.used = true;
+            player.y = obstacle.height + 8;
+            player.velocityY = BOX_BOOST;
+
+            createParticles(
+              obstacle.x + obstacle.width / 2,
+              GROUND - obstacle.height,
+              13,
+              120,
+              "#d9bd83"
+            );
+          }
+
+          continue;
+        }
+
+        killPlayer();
+        break;
+      }
+
+      obstacles = obstacles.filter(
+        obstacle => obstacle.x + obstacle.width > -100
+      );
+    }
+
+    if (state === "dead") {
+      deathTimer += delta;
+      updatePlayer(delta);
+
+      fallRotation = Math.min(
+        1.35,
+        fallRotation + delta * 4
+      );
+
+      knockback += -150 * delta;
+
+      if (flyingHat) {
+        flyingHat.velocityY -= GRAVITY * delta;
+        flyingHat.height += flyingHat.velocityY * delta;
+        flyingHat.x += flyingHat.velocityX * delta;
+        flyingHat.rotation += flyingHat.rotationSpeed * delta;
+
+        if (flyingHat.height <= 4) {
+          flyingHat.height = 4;
+          flyingHat.velocityY = 0;
+          flyingHat.velocityX *= 0.85;
+          flyingHat.rotationSpeed = 0;
+        }
+      }
+    }
+  }
+
+  function drawSky() {
+    const night = nightAmount();
+
+    const gradient = ctx.createLinearGradient(
+      0,
+      0,
+      0,
+      GROUND
+    );
+
+    gradient.addColorStop(0, "#ed8548");
+    gradient.addColorStop(0.55, "#f8c477");
+    gradient.addColorStop(1, "#f9e6ad");
+
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, W, GROUND);
+
+    const sun = ctx.createRadialGradient(
+      690,
+      110,
+      5,
+      690,
+      110,
+      170
+    );
+
+    sun.addColorStop(0, "rgba(255,247,193,1)");
+    sun.addColorStop(0.35, "rgba(255,220,135,.75)");
+    sun.addColorStop(1, "rgba(255,200,110,0)");
+
+    ctx.fillStyle = sun;
+    ctx.fillRect(490, 0, 410, 280);
+
+    ctx.fillStyle = "#fff0b8";
+    ctx.beginPath();
+    ctx.arc(690, 110, 42, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "rgba(255,255,255,.45)";
+
+    for (const cloud of clouds) {
+      const x =
+        wrap(
+          cloud.x - distance * 0.025 * cloud.size,
+          W + 240
+        ) - 120;
+
+      ctx.beginPath();
+      ctx.ellipse(
+        x,
+        cloud.y,
+        52 * cloud.size,
+        10 * cloud.size,
+        0,
+        0,
+        Math.PI * 2
+      );
+
+      ctx.ellipse(
+        x + 25 * cloud.size,
+        cloud.y - 6 * cloud.size,
+        32 * cloud.size,
+        9 * cloud.size,
+        0,
+        0,
+        Math.PI * 2
+      );
+
+      ctx.fill();
+    }
+
+    if (night > 0) {
+      ctx.fillStyle = `rgba(12, 23, 62, ${0.82 * night})`;
+      ctx.fillRect(0, 0, W, GROUND);
+
+      ctx.fillStyle = `rgba(255, 248, 193, ${night})`;
+
+      for (let i = 0; i < 60; i++) {
+        const x = wrap(i * 173 + 31, W);
+        const y = 20 + wrap(i * 67, 175);
+        const size = i % 5 === 0 ? 2 : 1;
+
+        ctx.fillRect(x, y, size, size);
+      }
+
+      ctx.fillStyle = `rgba(255, 244, 190, ${night})`;
+      ctx.beginPath();
+      ctx.arc(735, 75, 29, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = `rgba(20, 35, 76, ${night})`;
+      ctx.beginPath();
+      ctx.arc(748, 67, 27, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function drawMesas(mesas, color, offset) {
+    const wrappedOffset = wrap(offset, W);
+
+    ctx.fillStyle = color;
+
+    for (const tile of [-wrappedOffset, W - wrappedOffset]) {
+      for (const mesa of mesas) {
+        const x = tile + mesa[0];
+        const width = mesa[1];
+        const height = mesa[2];
+
+        ctx.beginPath();
+        ctx.moveTo(x, GROUND);
+        ctx.lineTo(x + width * 0.08, GROUND - height * 0.5);
+        ctx.lineTo(x + width * 0.18, GROUND - height * 0.56);
+        ctx.lineTo(x + width * 0.23, GROUND - height);
+        ctx.lineTo(x + width * 0.78, GROUND - height);
+        ctx.lineTo(x + width * 0.84, GROUND - height * 0.55);
+        ctx.lineTo(x + width * 0.94, GROUND - height * 0.5);
+        ctx.lineTo(x + width, GROUND);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+  }
+
+  function drawCactus(x, height, scale = 1, color = "#437b3a") {
+    const top = GROUND - height;
+    const width = 14 * scale;
+
+    ctx.lineCap = "round";
+    ctx.strokeStyle = "#294e25";
+    ctx.lineWidth = 12 * scale;
+
+    ctx.beginPath();
+    ctx.moveTo(x, GROUND);
+    ctx.lineTo(x, top + width / 2);
+    ctx.moveTo(x, GROUND - height * 0.45);
+    ctx.lineTo(x - 13 * scale, GROUND - height * 0.45);
+    ctx.lineTo(x - 13 * scale, GROUND - height * 0.7);
+    ctx.moveTo(x, GROUND - height * 0.57);
+    ctx.lineTo(x + 13 * scale, GROUND - height * 0.57);
+    ctx.lineTo(x + 13 * scale, GROUND - height * 0.82);
+    ctx.stroke();
+
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 8 * scale;
+
+    ctx.beginPath();
+    ctx.moveTo(x, GROUND);
+    ctx.lineTo(x, top + width / 2);
+    ctx.moveTo(x, GROUND - height * 0.45);
+    ctx.lineTo(x - 13 * scale, GROUND - height * 0.45);
+    ctx.lineTo(x - 13 * scale, GROUND - height * 0.7);
+    ctx.moveTo(x, GROUND - height * 0.57);
+    ctx.lineTo(x + 13 * scale, GROUND - height * 0.57);
+    ctx.lineTo(x + 13 * scale, GROUND - height * 0.82);
+    ctx.stroke();
+
+    ctx.fillStyle = color;
+    ctx.strokeStyle = "#294e25";
+    ctx.lineWidth = 2;
+
+    ctx.beginPath();
+    ctx.moveTo(x - width / 2, GROUND);
+    ctx.lineTo(x - width / 2, top + width / 2);
+    ctx.arc(
+      x,
+      top + width / 2,
+      width / 2,
+      Math.PI,
+      0
+    );
+    ctx.lineTo(x + width / 2, GROUND);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  function drawDistantCacti() {
+    for (const cactus of distantCacti) {
+      const x = wrap(
+        cactus[0] - distance * 0.35,
+        W + 100
+      ) - 50;
+
+      drawCactus(
+        x,
+        cactus[1],
+        0.58,
+        "#7c8b51"
+      );
+    }
+  }
+
+  function drawGround() {
+    const groundGradient = ctx.createLinearGradient(
+      0,
+      GROUND,
+      0,
+      H
+    );
+
+    groundGradient.addColorStop(0, "#dfaf68");
+    groundGradient.addColorStop(1, "#ad773c");
+
+    ctx.fillStyle = groundGradient;
+    ctx.fillRect(0, GROUND, W, H - GROUND);
+
+    ctx.fillStyle = "#986537";
+    ctx.fillRect(0, GROUND, W, 3);
+
+    for (const detail of groundDetails) {
+      const factor =
+        0.75 + (detail.y - GROUND) / (H - GROUND) * 0.5;
+
+      const x = wrap(
+        detail.x - distance * factor,
+        W
+      );
+
+      if (detail.type === 0) {
+        ctx.fillStyle = "#94683a";
+        ctx.beginPath();
+        ctx.ellipse(
+          x,
+          detail.y,
+          5 * detail.size,
+          2 * detail.size,
+          0,
+          0,
+          Math.PI * 2
+        );
+        ctx.fill();
+      } else if (detail.type === 1) {
+        ctx.fillStyle = "#c18b4c";
+        ctx.fillRect(
+          x,
+          detail.y,
+          18 * detail.size,
+          2
+        );
+      } else {
+        ctx.strokeStyle = "#768342";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(x, detail.y);
+        ctx.lineTo(x - 3, detail.y - 7);
+        ctx.moveTo(x, detail.y);
+        ctx.lineTo(x, detail.y - 9);
+        ctx.moveTo(x, detail.y);
+        ctx.lineTo(x + 3, detail.y - 7);
+        ctx.stroke();
+      }
+    }
+  }
+
+  function drawBarrel(x, width, height) {
+    const y = GROUND - height;
+
+    ctx.fillStyle = "#865526";
+    ctx.strokeStyle = "#4c2d14";
+    ctx.lineWidth = 2;
+
+    ctx.beginPath();
+    ctx.moveTo(x + 5, y);
+    ctx.quadraticCurveTo(
+      x - 3,
+      y + height / 2,
+      x + 5,
+      GROUND
+    );
+    ctx.lineTo(x + width - 5, GROUND);
+    ctx.quadraticCurveTo(
+      x + width + 3,
+      y + height / 2,
+      x + width - 5,
+      y
+    );
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = "#38271c";
+    ctx.fillRect(x - 1, y + 9, width + 2, 4);
+    ctx.fillRect(x - 1, GROUND - 14, width + 2, 4);
+
+    ctx.fillStyle = "#b07b3d";
+    ctx.beginPath();
+    ctx.ellipse(
+      x + width / 2,
+      y + 1,
+      width / 2 - 4,
+      3,
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+  }
+
+  function drawCrate(x, width, height, used) {
+    const y = GROUND - height;
+
+    ctx.fillStyle = used ? "#765329" : "#a87639";
+    ctx.strokeStyle = "#5b3819";
+    ctx.lineWidth = 3;
+
+    ctx.fillRect(x, y, width, height);
+    ctx.strokeRect(x + 1, y + 1, width - 2, height - 2);
+
+    ctx.beginPath();
+    ctx.moveTo(x + 4, y + 4);
+    ctx.lineTo(x + width - 4, GROUND - 4);
+    ctx.moveTo(x + width - 4, y + 4);
+    ctx.lineTo(x + 4, GROUND - 4);
+    ctx.stroke();
+
+    ctx.fillStyle = "#2e2921";
+
+    for (const point of [
+      [5, 5],
+      [width - 5, 5],
+      [5, height - 5],
+      [width - 5, height - 5]
+    ]) {
+      ctx.beginPath();
+      ctx.arc(
+        x + point[0],
+        y + point[1],
+        1.7,
+        0,
+        Math.PI * 2
+      );
+      ctx.fill();
+    }
+
+    if (!used) {
+      ctx.fillStyle = "#eed084";
+      ctx.font = "bold 14px Arial";
+      ctx.textAlign = "center";
+      ctx.fillText("IMPULSO", x + width / 2, y + 28);
+    }
+  }
+
+  function drawRocks(x, width, height) {
+    ctx.fillStyle = "#887462";
+    ctx.strokeStyle = "#554537";
+    ctx.lineWidth = 2;
+    ctx.lineJoin = "round";
+
+    ctx.beginPath();
+    ctx.moveTo(x, GROUND);
+    ctx.lineTo(x + 5, GROUND - height * 0.55);
+    ctx.lineTo(x + 17, GROUND - height);
+    ctx.lineTo(x + 31, GROUND - height * 0.78);
+    ctx.lineTo(x + 38, GROUND);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = "#a28d73";
+    ctx.beginPath();
+    ctx.moveTo(x + 6, GROUND - height * 0.5);
+    ctx.lineTo(x + 17, GROUND - height + 2);
+    ctx.lineTo(x + 21, GROUND - height * 0.45);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = "#756452";
+    ctx.beginPath();
+    ctx.moveTo(x + 32, GROUND);
+    ctx.lineTo(x + 38, GROUND - height * 0.43);
+    ctx.lineTo(x + 47, GROUND - height * 0.58);
+    ctx.lineTo(x + width, GROUND - height * 0.2);
+    ctx.lineTo(x + width, GROUND);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  function drawVulture(obstacle) {
+    const centerX = obstacle.x + obstacle.width / 2;
+    const centerY =
+      GROUND - (obstacle.y0 + obstacle.y1) / 2;
+
+    const wingMotion = Math.sin(
+      elapsed * 9 + obstacle.phase
+    );
+
+    ctx.fillStyle = "rgba(70, 40, 20, .18)";
+    ctx.beginPath();
+    ctx.ellipse(
+      centerX,
+      GROUND + 5,
+      25,
+      4,
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+
+    ctx.fillStyle = "#2d2219";
+
+    ctx.beginPath();
+    ctx.ellipse(
+      centerX,
+      centerY,
+      21,
+      9,
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+
+    ctx.fillStyle = "#503e2d";
+
+    ctx.beginPath();
+    ctx.moveTo(centerX - 6, centerY);
+    ctx.quadraticCurveTo(
+      centerX - 5,
+      centerY - 27 * wingMotion - 12,
+      centerX + 18,
+      centerY - 25 * wingMotion
+    );
+    ctx.quadraticCurveTo(
+      centerX + 15,
+      centerY - 4,
+      centerX + 7,
+      centerY + 6
+    );
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = "#e8ded0";
+    ctx.beginPath();
+    ctx.ellipse(
+      centerX - 17,
+      centerY - 1,
+      5,
+      7,
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+
+    ctx.fillStyle = "#d58b77";
+    ctx.beginPath();
+    ctx.arc(
+      centerX - 24,
+      centerY - 1,
+      5,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+
+    ctx.fillStyle = "#e3ad24";
+    ctx.beginPath();
+    ctx.moveTo(centerX - 27, centerY - 3);
+    ctx.lineTo(centerX - 36, centerY + 1);
+    ctx.lineTo(centerX - 27, centerY + 2);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = "#000";
+    ctx.beginPath();
+    ctx.arc(
+      centerX - 25,
+      centerY - 2,
+      1.2,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+  }
+
+  function drawObstacle(obstacle) {
+    if (obstacle.kind === "cactus") {
+      drawCactus(
+        obstacle.x + obstacle.width / 2,
+        obstacle.height
+      );
+    }
+
+    if (obstacle.kind === "barrel") {
+      drawBarrel(
+        obstacle.x,
+        obstacle.width,
+        obstacle.height
+      );
+    }
+
+    if (obstacle.kind === "rocks") {
+      drawRocks(
+        obstacle.x,
+        obstacle.width,
+        obstacle.height
+      );
+    }
+
+    if (obstacle.kind === "crate") {
+      drawCrate(
+        obstacle.x,
+        obstacle.width,
+        obstacle.height,
+        obstacle.used
+      );
+    }
+
+    if (obstacle.kind === "vulture") {
+      drawVulture(obstacle);
+    }
+  }
+
+  function drawHorse(x, footY, animation) {
+    ctx.save();
+    ctx.translate(x, footY);
+
+    const gallopA = Math.sin(animation * 15);
+    const gallopB = Math.sin(animation * 15 + Math.PI);
+
+    ctx.fillStyle = "rgba(70, 35, 15, .28)";
+    ctx.beginPath();
+    ctx.ellipse(
+      0,
+      4,
+      42,
+      6,
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+
+    ctx.strokeStyle = "#45230f";
+    ctx.lineWidth = 7;
+    ctx.lineCap = "round";
+
+    const legs = [
+      [-27 + gallopA * 5, -10, -33 + gallopA * 8],
+      [-6 + gallopB * 5, -11, 4 + gallopB * 8],
+      [20 + gallopB * 5, -11, 28 + gallopB * 8],
+      [34 + gallopA * 5, -12, 43 + gallopA * 8]
+    ];
+
+    for (const leg of legs) {
+      ctx.beginPath();
+      ctx.moveTo(leg[0] * 0.45, -29);
+      ctx.lineTo(leg[0], leg[1]);
+      ctx.lineTo(leg[2], 0);
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = "#75401e";
+    ctx.strokeStyle = "#40200f";
+    ctx.lineWidth = 2;
+
+    ctx.beginPath();
+    ctx.ellipse(
+      -2,
+      -39,
+      35,
+      21,
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = "#864a24";
+
+    ctx.beginPath();
+    ctx.moveTo(18, -47);
+    ctx.quadraticCurveTo(27, -70, 35, -79);
+    ctx.lineTo(48, -73);
+    ctx.quadraticCurveTo(34, -48, 28, -30);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.ellipse(
+      46,
+      -78,
+      15,
+      11,
+      -0.25,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = "#6e351c";
+    ctx.beginPath();
+    ctx.ellipse(
+      57,
+      -75,
+      8,
+      6,
+      -0.2,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+
+    ctx.fillStyle = "#5d2b17";
+
+    ctx.beginPath();
+    ctx.moveTo(35, -87);
+    ctx.lineTo(33, -100);
+    ctx.lineTo(42, -91);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(46, -88);
+    ctx.lineTo(51, -99);
+    ctx.lineTo(54, -87);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = "#111";
+    ctx.beginPath();
+    ctx.arc(50, -80, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = "#2b160c";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(29, -84);
+    ctx.quadraticCurveTo(19, -67, 24, -48);
+    ctx.stroke();
+
+    // Sela
+    ctx.fillStyle = "#bd852f";
+    ctx.strokeStyle = "#4b2713";
+    ctx.lineWidth = 2;
+
+    ctx.beginPath();
+    ctx.ellipse(
+      -5,
+      -59,
+      21,
+      8,
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = "#572d15";
+    ctx.fillRect(-26, -59, 42, 5);
+
+    ctx.strokeStyle = "#d4a052";
+    ctx.lineWidth = 1.5;
+
+    ctx.beginPath();
+    ctx.moveTo(25, -73);
+    ctx.lineTo(3, -53);
+    ctx.lineTo(-12, -47);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function drawHat() {
+    ctx.fillStyle = "#5a3518";
+
+    ctx.beginPath();
+    ctx.ellipse(
+      0,
+      0,
+      20,
+      4,
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+
+    ctx.fillStyle = "#7b4a22";
+
+    ctx.beginPath();
+    ctx.moveTo(-10, -1);
+    ctx.quadraticCurveTo(-12, -15, -4, -15);
+    ctx.quadraticCurveTo(0, -11, 4, -15);
+    ctx.quadraticCurveTo(12, -15, 10, -1);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = "#2d190b";
+    ctx.fillRect(-10, -6, 20, 3);
+
+    ctx.fillStyle = "#d2a01b";
+    ctx.fillRect(-2, -6, 4, 3);
+  }
+
+  function drawCowboy(
+    x,
+    footY,
+    animation,
+    inAir,
+    rotation,
+    showHat
+  ) {
+    ctx.save();
+    ctx.translate(x, footY);
+
+    if (rotation) {
+      ctx.rotate(-rotation);
+    }
+
+    const stride = inAir
+      ? 0.3
+      : Math.sin(animation * 15) * 0.75;
+
+    const strideOther = inAir
+      ? -0.3
+      : Math.sin(animation * 15 + Math.PI) * 0.75;
+
+    ctx.strokeStyle = "#3b5273";
+    ctx.lineWidth = 7;
+    ctx.lineCap = "round";
+
+    ctx.beginPath();
+    ctx.moveTo(-4, -6);
+    ctx.lineTo(-9 + stride * 8, 10);
+    ctx.lineTo(-17 + stride * 10, 18);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(5, -6);
+    ctx.lineTo(10 + strideOther * 8, 10);
+    ctx.lineTo(19 + strideOther * 10, 18);
+    ctx.stroke();
+
+    ctx.fillStyle = "#4b2b15";
+
+    ctx.beginPath();
+    ctx.ellipse(
+      -17 + stride * 10,
+      19,
+      7,
+      3.5,
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.ellipse(
+      19 + strideOther * 10,
+      19,
+      7,
+      3.5,
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+
+    // Corpo
+    ctx.fillStyle = "#e5d2a4";
+    ctx.fillRect(-9, -29, 18, 25);
+
+    // Colete
+    ctx.fillStyle = "#75451f";
+    ctx.fillRect(-9, -29, 6, 23);
+    ctx.fillRect(3, -29, 6, 23);
+
+    // Cinto
+    ctx.fillStyle = "#38200e";
+    ctx.fillRect(-9, -8, 18, 4);
+
+    ctx.fillStyle = "#d7a521";
+    ctx.fillRect(-2, -8, 4, 4);
+
+    // Lenço
+    ctx.fillStyle = "#bd3329";
+    ctx.beginPath();
+    ctx.moveTo(-8, -29);
+    ctx.lineTo(9, -29);
+    ctx.lineTo(1, -20);
+    ctx.closePath();
+    ctx.fill();
+
+    // Cabeça
+    ctx.fillStyle = "#f0bd86";
+    ctx.beginPath();
+    ctx.arc(2, -37, 8, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#e0a574";
+    ctx.beginPath();
+    ctx.arc(10, -36, 2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#000";
+    ctx.beginPath();
+    ctx.arc(5.5, -38, 1.1, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Braço traseiro
+    ctx.strokeStyle = "#c89f73";
+    ctx.lineWidth = 5;
+
+    ctx.beginPath();
+    ctx.moveTo(-5, -25);
+    ctx.lineTo(-14, -16);
+    ctx.lineTo(-18, -7);
+    ctx.stroke();
+
+    // Braço e revólver
+    ctx.strokeStyle = "#e5d2a4";
+    ctx.beginPath();
+    ctx.moveTo(6, -25);
+    ctx.lineTo(15, -18);
+    ctx.lineTo(23, -10);
+    ctx.stroke();
+
+    ctx.fillStyle = "#bd9a6e";
+    ctx.beginPath();
+    ctx.arc(24, -9, 3, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Revólver
+    ctx.fillStyle = "#343434";
+    ctx.fillRect(21, -12, 15, 4);
+    ctx.fillRect(25, -8, 4, 10);
+
+    ctx.fillStyle = "#6b4324";
+    ctx.fillRect(25, -4, 5, 7);
+
+    if (showHat) {
+      ctx.save();
+      ctx.translate(2, -44);
+      ctx.rotate(-0.05);
+      drawHat();
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  function drawBullets() {
+    for (const bullet of bullets) {
+      const screenY = GROUND - bullet.y;
+
+      ctx.save();
+
+      ctx.strokeStyle = "#ffe278";
+      ctx.lineWidth = 3;
+      ctx.shadowColor = "#ff9d27";
+      ctx.shadowBlur = 8;
+
+      ctx.beginPath();
+      ctx.moveTo(bullet.x - 15, screenY);
+      ctx.lineTo(bullet.x + 8, screenY);
+      ctx.stroke();
+
+      ctx.fillStyle = "#fff5a7";
+      ctx.beginPath();
+      ctx.arc(
+        bullet.x + 8,
+        screenY,
+        3,
+        0,
+        Math.PI * 2
+      );
+      ctx.fill();
+
+      ctx.restore();
+    }
+  }
+
+  function drawPanel(title, lines, footer, height) {
+    const width = 510;
+    const x = (W - width) / 2;
+    const y = 42;
+
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0,.45)";
+    ctx.shadowBlur = 18;
+    ctx.shadowOffsetY = 7;
+
+    ctx.fillStyle = "#eed9a6";
+    ctx.fillRect(x, y, width, height);
+
+    ctx.restore();
+
+    ctx.strokeStyle = "#67401f";
+    ctx.lineWidth = 5;
+    ctx.strokeRect(x, y, width, height);
+
+    ctx.strokeStyle = "#a47742";
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([7, 5]);
+    ctx.strokeRect(
+      x + 11,
+      y + 11,
+      width - 22,
+      height - 22
+    );
+    ctx.setLineDash([]);
+
+    ctx.textAlign = "center";
+
+    ctx.fillStyle = "#582b12";
+    ctx.font = `bold 29px ${FONT}`;
+    ctx.fillText(title, W / 2, y + 52);
+
+    ctx.fillStyle = "#4d2d16";
+    ctx.font = "18px Georgia, serif";
+
+    lines.forEach((line, index) => {
+      ctx.fillText(
+        line,
+        W / 2,
+        y + 91 + index * 28
+      );
+    });
+
+    if (footer) {
+      ctx.fillStyle = "#8c2e14";
+      ctx.font = `bold 18px ${FONT}`;
+      ctx.fillText(
+        footer,
+        W / 2,
+        y + height - 25
+      );
+    }
+  }
+
+  function drawText(text, x, y, size, align = "left") {
+    ctx.textAlign = align;
+    ctx.font = `bold ${size}px ${FONT}`;
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = "#4b2a12";
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = "#fff0c3";
+    ctx.fillText(text, x, y);
+  }
+
+  function draw() {
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+
+    ctx.save();
+
+    if (shake > 0) {
+      const amount = shake * 13;
+      ctx.translate(
+        random(-amount, amount),
+        random(-amount, amount)
+      );
+    }
+
+    drawSky();
+
+    drawMesas(
+      [
+        [20, 110, 100],
+        [320, 75, 70],
+        [520, 125, 120],
+        [800, 65, 60]
+      ],
+      "#df9368",
+      distance * 0.04
+    );
+
+    drawMesas(
+      [
+        [110, 65, 58],
+        [410, 85, 78],
+        [700, 55, 48]
+      ],
+      "#bf6542",
+      distance * 0.12
+    );
+
+    drawDistantCacti();
+    drawGround();
+
+    for (const obstacle of obstacles) {
+      if (obstacle.kind !== "vulture") {
+        drawObstacle(obstacle);
+      }
+    }
+
+    const riderX = PLAYER_X + knockback;
+    const horseY = GROUND - player.y;
+    const riderY = horseY - 53;
+
+    ctx.fillStyle = "rgba(70, 40, 20, .25)";
+    ctx.beginPath();
+    ctx.ellipse(
+      riderX,
+      GROUND + 4,
+      Math.max(10, 25 - player.y * 0.06),
+      5,
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+
+    drawHorse(riderX, horseY, runAnimation);
+
+    drawCowboy(
+      riderX,
+      riderY,
+      runAnimation,
+      player.y > 0,
+      fallRotation,
+      state !== "dead"
+    );
+
+    for (const obstacle of obstacles) {
+      if (obstacle.kind === "vulture") {
+        drawObstacle(obstacle);
+      }
+    }
+
+    drawBullets();
+
+    for (const particle of particles) {
+      ctx.globalAlpha =
+        Math.max(0, particle.life / particle.maxLife) * 0.7;
+
+      ctx.fillStyle = particle.color;
+      ctx.beginPath();
+      ctx.arc(
+        particle.x,
+        particle.y,
+        particle.radius,
+        0,
+        Math.PI * 2
+      );
+      ctx.fill();
+    }
+
+    ctx.globalAlpha = 1;
+
+    if (flyingHat) {
+      ctx.save();
+      ctx.translate(
+        flyingHat.x,
+        GROUND - flyingHat.height
+      );
+      ctx.rotate(flyingHat.rotation);
+      drawHat();
+      ctx.restore();
+    }
+
+    ctx.restore();
+
+    const meters = Math.floor(scoreDistance / 40);
+
+    if (state !== "menu") {
+      drawText(`${meters} m`, 22, 40, 27, "left");
+    }
+
+    drawText(
+      `Recorde: ${bestScore} m`,
+      W - 22,
+      40,
+      19,
+      "right"
+    );
+
+    const blinking =
+      Math.sin(elapsed * 4) > -0.2;
+
+    if (state === "menu") {
+      drawPanel(
+        "COWBOY DO VELHO OESTE",
+        [
+          "Pular: ESPAÇO ou toque na metade esquerda.",
+          "Atirar: CLIQUE ou toque na metade direita.",
+          "Pise nas caixas para ganhar impulso.",
+          "A paisagem ficará cada vez mais escura."
+        ],
+        blinking ? "Toque ou clique para começar" : "",
+        245
+      );
+    }
+
+    if (state === "dead") {
+      drawPanel(
+        "DERRUBADO!",
+        [
+          `Distância: ${meters} m`,
+          newRecord
+            ? "Novo recorde!"
+            : `Recorde: ${bestScore} m`
+        ],
+        deathTimer > 0.7 && blinking
+          ? "Toque, clique ou ESPAÇO para tentar de novo"
+          : "",
+        190
+      );
+    }
+  }
+
+  let previousTime = performance.now();
+
+  function gameLoop(currentTime) {
+    const delta = Math.min(
+      (currentTime - previousTime) / 1000,
+      0.05
+    );
+
+    previousTime = currentTime;
+
+    update(delta);
+    draw();
+
+    requestAnimationFrame(gameLoop);
+  }
+
+  requestAnimationFrame(gameLoop);
+})();
+</script>
+
+</body>
+</html>
